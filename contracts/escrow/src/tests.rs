@@ -1281,6 +1281,214 @@ fn test_escrow_balance_zero_after_cancel() {
     assert_eq!(token_client.balance(&player1), 1000); // fully refunded
 }
 
+// Issue #23: Verify no double-payout — submit_result on Completed match returns InvalidState
+// and token balances are unchanged after the rejected second call.
+
+/// After player1 wins, a second submit_result (any winner) must return InvalidState
+/// and must NOT transfer any additional tokens.
+#[test]
+fn test_no_double_payout_player1_wins() {
+    let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let token_client = TokenClient::new(&env, &token);
+
+    let id = client.create_match(
+        &player1,
+        &player2,
+        &100,
+        &token,
+        &String::from_str(&env, "no_double_p1"),
+        &Platform::Lichess,
+    );
+    client.deposit(&id, &player1);
+    client.deposit(&id, &player2);
+
+    // First submit: player1 wins, receives 200 (2x stake)
+    client.submit_result(
+        &id,
+        &String::from_str(&env, "no_double_p1"),
+        &Winner::Player1,
+        &oracle,
+    );
+
+    // Balances after first payout: player1 = 1000 - 100 + 200 = 1100, player2 = 900
+    assert_eq!(token_client.balance(&player1), 1100);
+    assert_eq!(token_client.balance(&player2), 900);
+
+    // Match must be Completed
+    assert_eq!(client.get_match(&id).state, MatchState::Completed);
+
+    // Escrow balance must be zero — all funds disbursed
+    assert_eq!(client.get_escrow_balance(&id), 0);
+
+    // Second submit must be rejected — no additional payout
+    assert_eq!(
+        client.try_submit_result(
+            &id,
+            &String::from_str(&env, "no_double_p1"),
+            &Winner::Player1,
+            &oracle,
+        ),
+        Err(Ok(Error::InvalidState))
+    );
+
+    // Balances must be unchanged after the rejected call
+    assert_eq!(token_client.balance(&player1), 1100);
+    assert_eq!(token_client.balance(&player2), 900);
+}
+
+/// After player2 wins, a second submit_result must return InvalidState
+/// and must NOT transfer any additional tokens.
+#[test]
+fn test_no_double_payout_player2_wins() {
+    let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let token_client = TokenClient::new(&env, &token);
+
+    let id = client.create_match(
+        &player1,
+        &player2,
+        &100,
+        &token,
+        &String::from_str(&env, "no_double_p2"),
+        &Platform::Lichess,
+    );
+    client.deposit(&id, &player1);
+    client.deposit(&id, &player2);
+
+    // First submit: player2 wins, receives 200
+    client.submit_result(
+        &id,
+        &String::from_str(&env, "no_double_p2"),
+        &Winner::Player2,
+        &oracle,
+    );
+
+    // Balances after first payout: player1 = 900, player2 = 1000 - 100 + 200 = 1100
+    assert_eq!(token_client.balance(&player1), 900);
+    assert_eq!(token_client.balance(&player2), 1100);
+
+    // Match must be Completed
+    assert_eq!(client.get_match(&id).state, MatchState::Completed);
+
+    // Escrow balance must be zero
+    assert_eq!(client.get_escrow_balance(&id), 0);
+
+    // Second submit must be rejected
+    assert_eq!(
+        client.try_submit_result(
+            &id,
+            &String::from_str(&env, "no_double_p2"),
+            &Winner::Player2,
+            &oracle,
+        ),
+        Err(Ok(Error::InvalidState))
+    );
+
+    // Balances must be unchanged
+    assert_eq!(token_client.balance(&player1), 900);
+    assert_eq!(token_client.balance(&player2), 1100);
+}
+
+/// After a draw, a second submit_result must return InvalidState
+/// and must NOT refund tokens a second time.
+#[test]
+fn test_no_double_payout_draw() {
+    let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let token_client = TokenClient::new(&env, &token);
+
+    let id = client.create_match(
+        &player1,
+        &player2,
+        &100,
+        &token,
+        &String::from_str(&env, "no_double_draw"),
+        &Platform::Lichess,
+    );
+    client.deposit(&id, &player1);
+    client.deposit(&id, &player2);
+
+    // First submit: draw, each player gets 100 back
+    client.submit_result(
+        &id,
+        &String::from_str(&env, "no_double_draw"),
+        &Winner::Draw,
+        &oracle,
+    );
+
+    // Balances restored to 1000 each after draw
+    assert_eq!(token_client.balance(&player1), 1000);
+    assert_eq!(token_client.balance(&player2), 1000);
+
+    // Match must be Completed
+    assert_eq!(client.get_match(&id).state, MatchState::Completed);
+
+    // Escrow balance must be zero
+    assert_eq!(client.get_escrow_balance(&id), 0);
+
+    // Second submit must be rejected
+    assert_eq!(
+        client.try_submit_result(
+            &id,
+            &String::from_str(&env, "no_double_draw"),
+            &Winner::Draw,
+            &oracle,
+        ),
+        Err(Ok(Error::InvalidState))
+    );
+
+    // Balances must be unchanged — no second refund
+    assert_eq!(token_client.balance(&player1), 1000);
+    assert_eq!(token_client.balance(&player2), 1000);
+}
+
+/// Switching the declared winner on the second call must also be rejected.
+/// This guards against an oracle trying to redirect funds after the first payout.
+#[test]
+fn test_no_double_payout_winner_flip_rejected() {
+    let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
+    let client = EscrowContractClient::new(&env, &contract_id);
+    let token_client = TokenClient::new(&env, &token);
+
+    let id = client.create_match(
+        &player1,
+        &player2,
+        &100,
+        &token,
+        &String::from_str(&env, "winner_flip"),
+        &Platform::Lichess,
+    );
+    client.deposit(&id, &player1);
+    client.deposit(&id, &player2);
+
+    // First submit: player1 wins
+    client.submit_result(
+        &id,
+        &String::from_str(&env, "winner_flip"),
+        &Winner::Player1,
+        &oracle,
+    );
+
+    let p1_balance_after = token_client.balance(&player1);
+    let p2_balance_after = token_client.balance(&player2);
+
+    // Second submit with flipped winner must be rejected
+    assert_eq!(
+        client.try_submit_result(
+            &id,
+            &String::from_str(&env, "winner_flip"),
+            &Winner::Player2,
+            &oracle,
+        ),
+        Err(Ok(Error::InvalidState))
+    );
+
+    // Balances must be unchanged — player2 must NOT have received any funds
+    assert_eq!(token_client.balance(&player1), p1_balance_after);
+    assert_eq!(token_client.balance(&player2), p2_balance_after);
+}
+
 // Issue #100: Test that submit_result on a cancelled match returns InvalidState
 #[test]
 fn test_submit_result_on_cancelled_match_fails() {
