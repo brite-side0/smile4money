@@ -408,6 +408,107 @@ fn test_submit_result_on_pending_match_fails() {
     );
 }
 
+// Issue #22: No deposits made — match stays Pending — submit_result must return InvalidState.
+#[test]
+fn test_submit_result_pending_no_deposits_returns_invalid_state() {
+    let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let id = client.create_match(
+        &player1,
+        &player2,
+        &100,
+        &token,
+        &String::from_str(&env, "issue22_no_dep"),
+        &Platform::Lichess,
+    );
+
+    // Match is Pending — neither player has deposited
+    assert_eq!(client.get_match(&id).state, MatchState::Pending);
+
+    assert_eq!(
+        client.try_submit_result(
+            &id,
+            &String::from_str(&env, "issue22_no_dep"),
+            &Winner::Player1,
+            &oracle,
+        ),
+        Err(Ok(Error::InvalidState))
+    );
+
+    // State must not have changed
+    assert_eq!(client.get_match(&id).state, MatchState::Pending);
+}
+
+// Issue #22: Only player1 deposited — match still Pending, not Active.
+// Oracle must not be able to submit a result.
+#[test]
+fn test_submit_result_pending_only_player1_deposited_returns_invalid_state() {
+    let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let id = client.create_match(
+        &player1,
+        &player2,
+        &100,
+        &token,
+        &String::from_str(&env, "issue22_one_dep"),
+        &Platform::Lichess,
+    );
+
+    client.deposit(&id, &player1);
+
+    // Only one deposit — match is still Pending
+    assert_eq!(client.get_match(&id).state, MatchState::Pending);
+
+    assert_eq!(
+        client.try_submit_result(
+            &id,
+            &String::from_str(&env, "issue22_one_dep"),
+            &Winner::Player1,
+            &oracle,
+        ),
+        Err(Ok(Error::InvalidState))
+    );
+
+    // State must remain Pending — no payout triggered
+    assert_eq!(client.get_match(&id).state, MatchState::Pending);
+}
+
+// Issue #22: Only player2 deposited — match still Pending, not Active.
+#[test]
+fn test_submit_result_pending_only_player2_deposited_returns_invalid_state() {
+    let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
+    let client = EscrowContractClient::new(&env, &contract_id);
+
+    let id = client.create_match(
+        &player1,
+        &player2,
+        &100,
+        &token,
+        &String::from_str(&env, "issue22_p2_dep"),
+        &Platform::Lichess,
+    );
+
+    client.deposit(&id, &player2);
+
+    // Only player2 deposited — match is still Pending
+    assert_eq!(client.get_match(&id).state, MatchState::Pending);
+
+    assert_eq!(
+        client.try_submit_result(
+            &id,
+            &String::from_str(&env, "issue22_p2_dep"),
+            &Winner::Player2,
+            &oracle,
+        ),
+        Err(Ok(Error::InvalidState))
+    );
+
+    // State must remain Pending — no payout triggered
+    assert_eq!(client.get_match(&id).state, MatchState::Pending);
+}
+
 #[test]
 fn test_submit_result_on_completed_match_fails() {
     let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
@@ -1281,9 +1382,9 @@ fn test_escrow_balance_zero_after_cancel() {
     assert_eq!(token_client.balance(&player1), 1000); // fully refunded
 }
 
-// Issue #100: Test that submit_result on a cancelled match returns InvalidState
+// Issue #100: Test that submit_result on a cancelled match returns InvalidState (variant)
 #[test]
-fn test_submit_result_on_cancelled_match_fails() {
+fn test_submit_result_on_cancelled_match_fails_issue100() {
     let (env, contract_id, oracle, player1, player2, token, _admin) = setup();
     let client = EscrowContractClient::new(&env, &contract_id);
 
